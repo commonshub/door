@@ -33,6 +33,7 @@ import fs from "fs";
 import { execSync } from "child_process";
 import { createRequire } from 'module';
 import { signedMessage } from "./lib/signed-link.js";
+import { createHardwareStatus } from "./lib/hardware-status.js";
 
 const require = createRequire(import.meta.url);
 
@@ -202,6 +203,8 @@ const LOG_DIR = resolveLogDir();
 const ACCESS_LOG_FILE = path.join(LOG_DIR, "door_access.log");
 const ERROR_LOG_FILE = path.join(LOG_DIR, "door_errors.log");
 console.log(">>> Logging to", LOG_DIR);
+// The door board's check-ins and outages, kept next to the logs so a redeploy keeps the history.
+const hardware = createHardwareStatus({ file: path.join(LOG_DIR, "door_status.json") });
 
 function appendLogLine(file, entry) {
   try {
@@ -1130,7 +1133,6 @@ client.on("interactionCreate", async (interaction) => {
   }
 
   if (interaction.commandName === "status") {
-    const clients = Object.keys(status_log);
     const uptime = process.uptime();
     const uptimeParts = [];
     const days = Math.floor(uptime / 86400);
@@ -1140,24 +1142,7 @@ client.on("interactionCreate", async (interaction) => {
     if (hours) uptimeParts.push(`${hours}h`);
     uptimeParts.push(`${mins}m`);
 
-    let hardwareStatus = "No hardware has connected yet.";
-    if (clients.length > 0) {
-      const lines = [];
-      for (const ip of clients) {
-        const entries = status_log[ip];
-        if (!entries || entries.length === 0) continue;
-        const last = entries[entries.length - 1];
-        const lastTime = new Date(last.timestamp);
-        const elapsed = Date.now() - lastTime.getTime();
-        const timeStr = lastTime.toLocaleString("en-GB", { timeZone: "Europe/Brussels" });
-        const ua = last.userAgent || "unknown";
-        const isEsp = /micropython|esp/i.test(ua);
-        const label = isEsp ? `ESP32 (${ip})` : `Unknown client (${ip})`;
-        const online = elapsed < 10000;
-        lines.push(`${online ? "🟢" : "🔴"} **${label}** — ${online ? "Online" : `Offline since ${timeStr}`} · ${entries.length} checks today`);
-      }
-      hardwareStatus = lines.join("\n");
-    }
+    const hardwareStatus = hardware.summary();
 
     await interaction.reply({
       content: `**Door System Status**\n\nServer uptime: ${uptimeParts.join(" ")}\nVersion: ${gitInfo.hash} — ${gitInfo.message}\nAccess roles loaded: ${accessRoles.length}\nLast role reload: ${lastReloadAt ? lastReloadAt.toLocaleString("en-GB", { timeZone: "Europe/Brussels" }) : "never"}\n\n**Hardware**\n${hardwareStatus}`,
@@ -1302,7 +1287,6 @@ client.on("messageCreate", handleMessage);
 
 let isDoorOpen = false;
 
-let status_log = {};
 const doorlog = [];
 
 async function addUser(user, guildId) {
@@ -1360,15 +1344,6 @@ function openDoor(userid, agent) {
   }, 4000);
 }
 
-setInterval(
-  () => {
-    if (new Date().getHours() === 0) {
-      status_log = {};
-      console.log(">>> Resetting status log");
-    }
-  },
-  1000 * 60 * 60,
-); // reset log every 24h
 
 function getTokenOfTheDay() {
   const today = new Date().toISOString().split("T")[0].replace(/-/g, "");
@@ -1505,7 +1480,7 @@ const dependencies = {
   },
   SECRET,
   doorlog,
-  status_log,
+  hardware,
   accessRoles,
   getOpeningHours,
   isRoleActiveToday,
